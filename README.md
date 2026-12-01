@@ -153,6 +153,8 @@ It flags likely secrets without printing them, weakened tests and new suppressio
 
 ## What changed
 
+Version 0.3.9: Documentation only: Link the packaged README overview directly to the risk tiers and workflow. Agent instructions, code, operational references, tests, templates, dependencies and configuration are unchanged.
+
 Version 0.3.7 updates the packaged README overview and adds its canonical ClawHub link. Agent instructions, references, templates and scanner code are unchanged.
 
 Version 0.3.6 is documentation-only: README quick-navigation links and a user-documentation index in the package. Agent instructions, references, scanner, templates, examples and configuration are unchanged.

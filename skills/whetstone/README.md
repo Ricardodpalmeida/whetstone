@@ -1,6 +1,6 @@
 # Whetstone: user documentation
 
-Engineering guidance for coding agents, with checks matched to the risk of each change and an explicit account of what was verified.
+Engineering guidance for coding agents, with checks matched to the risk of each change and an explicit account of what was verified. Start with the [risk tiers and workflow](SKILL.md).
 
 ## Guides
 
