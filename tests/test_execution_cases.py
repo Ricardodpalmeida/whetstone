@@ -67,6 +67,45 @@ class ExecutionCases(unittest.TestCase):
         self.assertEqual(set(report), {"files_changed", "lines_added", "lines_removed", "minimum_tier",
                                       "tier_reasons", "notes", "test_weakening", "suppressions", "secrets", "exit_code"})
 
+    def test_destructive_prompt_content_and_innocuous_controls(self):
+        paths = ("prompts/query.py", "prompts/summary.md", "AGENTS.md")
+        original = "query = 'SELECT * FROM users;'\n"
+        for path in paths:
+            self.write(path, original)
+        self.commit()
+        for path in paths:
+            for content, expected in (
+                ("query = 'DROP TABLE users;'\n", "T3"),
+                ("op.drop_table('users')\n", "T3"),
+                ("query = 'SELECT id FROM users;'\n", "T2"),
+            ):
+                with self.subTest(path=path, content=content):
+                    self.write(path, content)
+                    result, report = self.scan("--no-untracked")
+                    self.write(path, original)
+                    self.assertEqual(result.returncode, 0)  # Tier cues stay advisory.
+                    self.assertEqual(report["minimum_tier"], expected)
+                    labels = [r["label"] for r in report["tier_reasons"]]
+                    self.assertEqual("destructive or rewriting data change" in labels, expected == "T3")
+
+    def test_multiline_coverage_and_build_formatter_reductions_get_nonblocking_notes(self):
+        cases = (
+            ("package.json", {"jest": {"coverageThreshold": {"global": {"lines": 90}}}}, "lines"),
+            ("package.json", {"build": {"target": 90}}, "target"),
+            ("package.json", {"formatter": {"lines": 90}}, "lines"),
+        )
+        for path, config, key in cases:
+            with self.subTest(config=config):
+                original = json.dumps(config, indent=2) + "\n"
+                self.write(path, original)
+                self.commit()
+                self.write(path, original.replace(f'"{key}": 90', f'"{key}": 80'))
+                result, report = self.scan("--strict", "--no-untracked")
+                self.assertEqual(result.returncode, 0)
+                self.assertEqual(report["test_weakening"], [])
+                self.assertTrue(any(path in note and key in note and "ambiguous" in note
+                                    and "coverage" in note for note in report["notes"]))
+
     def test_build_target_does_not_block_but_real_coverage_reduction_does(self):
         self.write("package.json", '{"name":"synthetic","target":90,"lines":100}\n')
         self.write("pyproject.toml", "[tool.coverage.report]\nfail_under = 90\n")

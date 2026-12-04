@@ -485,10 +485,11 @@ def suggest_tier(changes: List[FileChange]) -> Tuple[int, List[dict], List[str]]
         if KEY_FILE_RE.search(lower):
             add(3, "key or certificate file", path)
 
-        if not test and (tokens & MIGRATION_TOKENS or "db/migrate/" in lower or lower.endswith(".sql")):
+        schema = not test and (tokens & MIGRATION_TOKENS or "db/migrate/" in lower or lower.endswith(".sql"))
+        if schema:
             add(2, "schema, migration or SQL change", path)
-            if any(DESTRUCTIVE_SQL_RE.search(t) or DESTRUCTIVE_ORM_RE.search(t) for t in added_text):
-                add(3, "destructive or rewriting data change", path)
+        if (prompt or schema) and any(DESTRUCTIVE_SQL_RE.search(t) or DESTRUCTIVE_ORM_RE.search(t) for t in added_text):
+            add(3, "destructive or rewriting data change", path)
 
         if is_dependency_path(path):
             add(2, "dependency manifest or lockfile", path)
@@ -569,7 +570,8 @@ MULTIPURPOSE_CONFIGS = {"package.json", "pyproject.toml"}
 AMBIGUOUS_COVERAGE_KEYS = {"target", "lines"}
 
 
-def _coverage_values(lines: List[Tuple[int, str]], base: str) -> dict:
+def _coverage_values(lines: List[Tuple[int, str]], base: str = "") -> dict:
+    """Without a basename, collect all matches for ambiguity comparisons."""
     return {
         m.group(1): float(m.group(2))
         for _, text in lines for m in COVERAGE_RE.finditer(text)
@@ -578,7 +580,7 @@ def _coverage_values(lines: List[Tuple[int, str]], base: str) -> dict:
     }
 
 
-def find_weakening(changes: List[FileChange]) -> Tuple[List[Finding], List[Finding]]:
+def find_weakening(changes: List[FileChange], notes: Optional[List[str]] = None) -> Tuple[List[Finding], List[Finding]]:
     """Flag deleted tests, net assertion loss, skip, focus and retry markers, suppressions, lower coverage."""
     weakening: List[Finding] = []
     suppressions: List[Finding] = []
@@ -618,6 +620,16 @@ def find_weakening(changes: List[FileChange]) -> Tuple[List[Finding], List[Findi
         if base in COVERAGE_FILES or "coverage" in _tokens(path):
             old = _coverage_values(change.removed, base)
             new = _coverage_values(change.added, base)
+            if notes is not None and base in MULTIPURPOSE_CONFIGS:
+                raw_old = _coverage_values(change.removed)
+                raw_new = _coverage_values(change.added)
+                ambiguous = [key for key in sorted(AMBIGUOUS_COVERAGE_KEYS & raw_old.keys() & raw_new.keys())
+                             if raw_new[key] < raw_old[key] and (key not in old or key not in new)]
+                if ambiguous:
+                    notes.append(
+                        f"{path}: ambiguous threshold-like reduction ({', '.join(ambiguous)}); "
+                        "coverage context unavailable. May be a build/formatter setting; review manually if coverage-related."
+                    )
             for key in sorted(set(old) & set(new)):
                 if new[key] < old[key]:
                     weakening.append(Finding(
@@ -744,7 +756,8 @@ def find_secrets(changes: List[FileChange]) -> List[Finding]:
 
 def build_report(changes: List[FileChange], strict: bool, notes: Optional[List[str]] = None) -> dict:
     tier, reasons, tier_notes = suggest_tier(changes)
-    weakening, suppressions = find_weakening(changes)
+    scan_notes = list(notes or [])
+    weakening, suppressions = find_weakening(changes, scan_notes)
     secrets = find_secrets(changes)
     exit_code = 1 if secrets or (strict and (weakening or suppressions)) else 0
     return {
@@ -753,7 +766,7 @@ def build_report(changes: List[FileChange], strict: bool, notes: Optional[List[s
         "lines_removed": sum(len(c.removed) for c in changes),
         "minimum_tier": TIER_NAMES[tier],  # A suggested floor to check against actual impact.
         "tier_reasons": reasons,
-        "notes": tier_notes + (notes or []),
+        "notes": tier_notes + scan_notes,
         "test_weakening": [f.as_dict() for f in weakening],
         "suppressions": [f.as_dict() for f in suppressions],
         "secrets": [f.as_dict() for f in secrets],

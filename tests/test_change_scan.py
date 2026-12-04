@@ -113,6 +113,29 @@ class ParseDiffTests(unittest.TestCase):
 
 
 class TierTests(unittest.TestCase):
+    def test_destructive_prompt_content_is_not_limited_to_schema_paths(self):
+        for path in ("prompts/query.py", "prompts/summary.md", "AGENTS.md"):
+            for content in ("query = 'DROP TABLE users;'", "op.drop_table('users')"):
+                with self.subTest(path=path, content=content):
+                    tier, labels, _ = tier_of(git_diff(path, added=[content]))
+                    self.assertEqual(tier, 3)
+                    self.assertIn("destructive or rewriting data change", labels)
+                    self.assertNotIn("schema, migration or SQL change", labels)
+
+    def test_prompt_destructive_checks_do_not_reclassify_docs_or_fixtures(self):
+        for path, content, expected in (
+            ("prompts/query.py", "query = 'SELECT id FROM users;'", 2),
+            ("prompts/summary.md", "Summarize the query result.", 2),
+            ("AGENTS.md", "Check the query result.", 2),
+            ("docs/queries.md", "Example: DROP TABLE users;", 0),
+            ("tests/prompts/query.py", "query = 'DROP TABLE users;'", 1),
+            ("src/query.py", "query = 'DROP TABLE users;'", 1),
+        ):
+            with self.subTest(path=path):
+                tier, labels, _ = tier_of(git_diff(path, added=[content]))
+                self.assertEqual(tier, expected)
+                self.assertNotIn("destructive or rewriting data change", labels)
+
     def test_prompt_paths_do_not_bypass_other_risk_checks(self):
         cases = (
             ("src/prompts/auth_login.py", "x = 1", 3, "authentication, authorisation"),
@@ -274,6 +297,24 @@ class WeakeningTests(unittest.TestCase):
                     weakening, _ = weakening_in(git_diff(
                         path, removed=[f'"{key}": 90'], added=[f'"{key}": 80']))
                     self.assertEqual(weakening, [])
+
+    def test_ambiguous_reductions_are_not_silent_or_blocking(self):
+        for path in ("package.json", "pyproject.toml"):
+            for key in ("lines", "target"):
+                with self.subTest(path=path, key=key):
+                    changes = cs.parse_unified_diff(git_diff(
+                        path, removed=[f'"{key}": 90'], added=[f'"{key}": 80']))
+                    report = cs.build_report(changes, strict=True)
+                    self.assertEqual(report["exit_code"], 0)
+                    self.assertEqual(report["test_weakening"], [])
+                    self.assertTrue(any(path in note and key in note and "ambiguous" in note
+                                        and "coverage" in note for note in report["notes"]))
+        for added in ('"lines": 90', '"lines": 100', '"coverageThreshold": {"lines": 80}'):
+            with self.subTest(added=added):
+                changes = cs.parse_unified_diff(git_diff(
+                    "package.json", removed=['"coverageThreshold": {"lines": 90}'], added=[added]))
+                report = cs.build_report(changes, strict=True)
+                self.assertFalse(any("ambiguous" in note for note in report["notes"]))
 
     def test_coverage_specific_files_and_explicit_inline_context_still_work(self):
         for path, old, new in (

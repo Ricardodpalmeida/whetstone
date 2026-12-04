@@ -14,8 +14,12 @@ The tests create disposable Git repositories with synthetic data, run the real C
 check its JSON and exit status, confirm repository status is unchanged, and clean up:
 
 - Staged prompt/auth code still raises T3 and redacts a synthetic token.
-- A branch's build target reduction passes strict mode; a real coverage reduction
-  fails it. The base-branch workflow includes both committed and working-tree edits.
+- Destructive SQL/ORM content in Python prompts, prompt Markdown and AGENTS.md
+  raises T3 without requiring a schema path. Innocuous prompt content stays T2.
+- A branch's build target reduction passes strict mode; an explicit coverage
+  reduction fails it. The base-branch workflow includes committed and working-tree edits.
+- Multiline Jest lines reductions and unrelated build/formatter reductions receive
+  an ambiguity note without a blocking finding; no manifest parser is inferred.
 - Default scanning reports outside/broken symlinks and oversized files without
   reading targets. The no-untracked option still excludes all untracked inputs.
 
