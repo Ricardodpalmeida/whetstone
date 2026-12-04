@@ -10,15 +10,29 @@
   <a href="https://github.com/Ricardodpalmeida/whetstone/actions/workflows/ci.yml"><img alt="CI status" src="https://img.shields.io/github/actions/workflow/status/Ricardodpalmeida/whetstone/ci.yml?branch=main&style=flat-square&label=CI"></a>
 </p>
 
+<p align="center">
+  <a href="#quick-start">Quick start</a> · <a href="#how-it-scales">Risk tiers</a> · <a href="#how-it-works">Workflow</a> · <a href="#evaluation">Evaluation</a> · <a href="#optional-change-scan">Optional scanner</a> · <a href="#what-changed">Release notes</a>
+</p>
+
 A typo and a payment retry should not get the same care. **Whetstone** is an Agent Skill that makes your coding agent size each change by what could go wrong. Small edits stay small. A change that could lose data, access, money or availability gets an exact scope, protections and a tested way back. Every report says what was verified, and what was not.
 
 It does not ask again for work you already authorized, and it adds no automatic documents or approval gates. It does ask before an irreversible or externally visible step that your request did not cover, such as a push, a deployment, deleting real data or sending a message.
 
 Current published version: `0.4.0`.
 
-## Quick navigation
+## Quick start
 
-[Risk tiers](#how-it-scales) · [Workflow](#how-it-works) · [Evaluation](#evaluation) · [Install](#install) · [Optional scanner](#optional-change-scan) · [Release notes](#what-changed)
+```bash
+npx skills add Ricardodpalmeida/whetstone
+```
+
+The [skills CLI](https://github.com/vercel-labs/skills) installs it for Claude Code, Codex, Cursor, GitHub Copilot, Gemini CLI, OpenCode and other agents that read Agent Skills. On OpenClaw:
+
+```bash
+openclaw skills install @ricardodpalmeida/whetstone --global
+```
+
+The description covers most software changes, so your agent loads it on its own. The Claude Code plugin and manual installs are under [Install](#install).
 
 ## How it scales
 
@@ -112,12 +126,11 @@ Then copy it to where your agent looks for skills:
 
 Copilot, Pi and OpenClaw also read `~/.agents/skills/`, and Hermes can through `skills.external_dirs`, so one copy there can serve several agents. On Windows, use `%USERPROFILE%` in place of `~`. ClawHub can lag behind this repository while a new version passes its checks.
 
-Claude Code can also install it as a plugin, and the skills CLI installs it for most agents:
+Claude Code can also install it as a plugin:
 
 ```text
 /plugin marketplace add Ricardodpalmeida/whetstone
 /plugin install whetstone@whetstone
-npx skills add Ricardodpalmeida/whetstone
 ```
 
 The description covers most software changes, so your agent should load it on its own; you can also call it by name, for example `$whetstone` in Codex. A small task stays light either way. Keep one copy per agent.
@@ -218,4 +231,5 @@ More skills by the same author:
 | [Book Capture for Obsidian](https://github.com/Ricardodpalmeida/book-capture-obsidian-skill) | Turn photos, ISBNs or Goodreads exports into Obsidian book notes |
 | [Microsoft Learn MCP](https://github.com/Ricardodpalmeida/openclaw-mslearn-mcp) | Ground Microsoft answers in current Learn docs and code samples |
 | [Multi-cloud Docs](https://github.com/Ricardodpalmeida/multicloud-docs) | Ground cloud and AI platform answers in each vendor's own current docs |
+| [Self-Improvement Memory](https://github.com/Ricardodpalmeida/self-improvement-memory) | Remember what your agents tried, why, and whether it worked |
 | [LadybugDB openCypher](https://clawhub.ai/ricardodpalmeida/skills/ladybug-opencypher-updated) | Work with LadybugDB property graphs using openCypher and Python |
