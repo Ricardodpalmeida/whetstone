@@ -9,7 +9,7 @@
     {
       "name": "whetstone",
       "source": "./",
-      "description": "Risk tiers as escalation signals, a report with an explicit Not verified line, sixteen focused references, six optional templates and a diff scanner. Small edits stay light.",
+      "description": "Risk tiers as escalation signals, reports with explicit verification gaps, sixteen focused references, six optional templates and an optional diff scanner. Small edits stay light.",
       "category": "development",
       "tags": [
         "engineering-standards",

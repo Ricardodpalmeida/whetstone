@@ -113,6 +113,47 @@ class ParseDiffTests(unittest.TestCase):
 
 
 class TierTests(unittest.TestCase):
+    def test_destructive_prompt_content_is_not_limited_to_schema_paths(self):
+        for path in ("prompts/query.py", "prompts/summary.md", "AGENTS.md"):
+            for content in ("query = 'DROP TABLE users;'", "op.drop_table('users')"):
+                with self.subTest(path=path, content=content):
+                    tier, labels, _ = tier_of(git_diff(path, added=[content]))
+                    self.assertEqual(tier, 3)
+                    self.assertIn("destructive or rewriting data change", labels)
+                    self.assertNotIn("schema, migration or SQL change", labels)
+
+    def test_prompt_destructive_checks_do_not_reclassify_docs_or_fixtures(self):
+        for path, content, expected in (
+            ("prompts/query.py", "query = 'SELECT id FROM users;'", 2),
+            ("prompts/summary.md", "Summarize the query result.", 2),
+            ("AGENTS.md", "Check the query result.", 2),
+            ("docs/queries.md", "Example: DROP TABLE users;", 0),
+            ("tests/prompts/query.py", "query = 'DROP TABLE users;'", 1),
+            ("src/query.py", "query = 'DROP TABLE users;'", 1),
+        ):
+            with self.subTest(path=path):
+                tier, labels, _ = tier_of(git_diff(path, added=[content]))
+                self.assertEqual(tier, expected)
+                self.assertNotIn("destructive or rewriting data change", labels)
+
+    def test_prompt_paths_do_not_bypass_other_risk_checks(self):
+        cases = (
+            ("src/prompts/auth_login.py", "x = 1", 3, "authentication, authorisation"),
+            ("prompts/payments.md", "Refund guidance", 3, "payments or billing"),
+            ("prompts/migrations/drop.sql", "DROP TABLE users;", 3, "destructive"),
+            ("src/prompts/render.py", "claims = jwt.decode(token, key)", 3, "security-sensitive"),
+            ("src/prompts/render.py", "card_number = value", 2, "personal or financial"),
+            ("prompts/.env", "SETTING=value", 3, "environment file"),
+            ("auth/AGENTS.md", "Sign-in guidance", 3, "authentication, authorisation"),
+            ("AGENTS.md", "claims = jwt.decode(token, key)", 3, "security-sensitive"),
+            ("prompts/summary.md", "card_number = value", 2, "personal or financial"),
+        )
+        for path, text, expected, label in cases:
+            with self.subTest(path=path, text=text):
+                tier, labels, _ = tier_of(git_diff(path, added=[text]))
+                self.assertEqual(tier, expected)
+                self.assertTrue(any(label in item for item in labels), labels)
+
     def test_agent_instruction_files_are_not_trivial_documentation(self):
         for path in ("AGENTS.md", "CLAUDE.md", "skills/demo/SKILL.md", "src/AGENTS.md"):
             with self.subTest(path=path):
@@ -248,6 +289,46 @@ class WeakeningTests(unittest.TestCase):
     def test_coverage_threshold_lowered(self):
         weakening, _ = weakening_in(git_diff("pyproject.toml", removed=["fail_under = 90"], added=["fail_under = 80"]))
         self.assertEqual([f.detail for f in weakening], ["fail_under: 90 -> 80"])
+
+    def test_generic_build_keys_are_not_coverage_thresholds(self):
+        for path in ("package.json", "pyproject.toml"):
+            for key in ("target", "lines"):
+                with self.subTest(path=path, key=key):
+                    weakening, _ = weakening_in(git_diff(
+                        path, removed=[f'"{key}": 90'], added=[f'"{key}": 80']))
+                    self.assertEqual(weakening, [])
+
+    def test_ambiguous_reductions_are_not_silent_or_blocking(self):
+        for path in ("package.json", "pyproject.toml"):
+            for key in ("lines", "target"):
+                with self.subTest(path=path, key=key):
+                    changes = cs.parse_unified_diff(git_diff(
+                        path, removed=[f'"{key}": 90'], added=[f'"{key}": 80']))
+                    report = cs.build_report(changes, strict=True)
+                    self.assertEqual(report["exit_code"], 0)
+                    self.assertEqual(report["test_weakening"], [])
+                    self.assertTrue(any(path in note and key in note and "ambiguous" in note
+                                        and "coverage" in note for note in report["notes"]))
+        for added in ('"lines": 90', '"lines": 100', '"coverageThreshold": {"lines": 80}'):
+            with self.subTest(added=added):
+                changes = cs.parse_unified_diff(git_diff(
+                    "package.json", removed=['"coverageThreshold": {"lines": 90}'], added=[added]))
+                report = cs.build_report(changes, strict=True)
+                self.assertFalse(any("ambiguous" in note for note in report["notes"]))
+
+    def test_coverage_specific_files_and_explicit_inline_context_still_work(self):
+        for path, old, new in (
+            ("jest.config.ts", "lines: 90", "lines: 80"),
+            (".codecov.yml", "target: 90", "target: 80"),
+            (".nycrc", '"branches": 90', '"branches": 80'),
+            ("package.json", '"coverageThreshold": {"lines": 90}', '"coverageThreshold": {"lines": 80}'),
+            ("package.json", '"branches": 90', '"branches": 80'),
+            ("setup.cfg", "lines = 90", "lines = 80"),
+            ("pyproject.toml", "cov-fail-under = 90", "cov-fail-under = 80"),
+        ):
+            with self.subTest(path=path):
+                weakening, _ = weakening_in(git_diff(path, removed=[old], added=[new]))
+                self.assertEqual(len(weakening), 1)
 
     def test_details_never_include_the_rest_of_the_line(self):
         _, suppressions = weakening_in(git_diff("src/a.py", added=[f'KEY = "{STRONG_VALUE}"  # noqa']))
@@ -408,6 +489,105 @@ class GitIntegrationTests(unittest.TestCase):
         self.git("add", "-A")
         self.git("commit", "-q", "-m", message)
 
+    @unittest.skipUnless(hasattr(os, "O_NOFOLLOW"), "requires no-follow file opens")
+    def test_untracked_symlinks_are_not_opened_including_internal_and_broken(self):
+        self.write("safe.txt", "tracked content\n")
+        self.commit_all()
+        with tempfile.TemporaryDirectory() as outside:
+            target = Path(outside, "target.txt")
+            target.write_text(f"TOKEN = '{GITHUB_TOKEN}'\n", encoding="utf-8")
+            os.symlink(target, Path(self.repo, "outside.txt"))
+            os.symlink("missing", Path(self.repo, "broken.txt"))
+            os.symlink("safe.txt", Path(self.repo, "internal.txt"))
+            os.symlink(outside, Path(self.repo, "directory"))
+            notes = []
+            with mock.patch.object(cs, "open", side_effect=AssertionError("must not read a target"), create=True):
+                changes = cs.collect_changes(self.repo, False, None, True, notes=notes)
+        self.assertEqual(changes, [])
+        for name in ("outside.txt", "broken.txt", "internal.txt", "directory"):
+            self.assertTrue(any(name in note and "symlink" in note for note in notes), notes)
+
+    @unittest.skipUnless(hasattr(os, "O_NOFOLLOW"), "requires no-follow file opens")
+    def test_directory_symlink_in_listing_cannot_traverse_outside(self):
+        with tempfile.TemporaryDirectory() as outside:
+            Path(outside, "payload.py").write_text("do not read\n", encoding="utf-8")
+            os.symlink(outside, Path(self.repo, "linked"))
+            notes = []
+            with mock.patch.object(cs, "_git", return_value="linked/payload.py\0"):
+                with mock.patch.object(cs, "open", side_effect=AssertionError("must not read"), create=True):
+                    changes = list(cs._untracked_files(self.repo, notes=notes))
+            self.assertEqual(changes, [])
+            self.assertTrue(any("linked/payload.py" in n and "symlink" in n for n in notes))
+
+    def test_oversize_untracked_file_is_reported_in_cli_notes(self):
+        self.write("large.txt", "x" * (cs.MAX_UNTRACKED_BYTES + 1))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = cs.main(["--repo", self.repo, "--json"])
+        report = json.loads(out.getvalue())
+        self.assertEqual(code, 0)
+        self.assertEqual(report["files_changed"], 0)
+        self.assertTrue(any("large.txt" in n and "1000000" in n for n in report["notes"]))
+
+    @unittest.skipUnless(hasattr(os, "O_NOFOLLOW"), "requires no-follow file opens")
+    def test_leaf_replaced_with_symlink_before_open_is_skipped(self):
+        self.write("race.py", "safe\n")
+        real_open = os.open
+
+        def replace_then_open(path, flags, *args, **kwargs):
+            if path == "race.py":
+                Path(self.repo, "race.py").unlink()
+                os.symlink("missing", Path(self.repo, "race.py"))
+            return real_open(path, flags, *args, **kwargs)
+
+        notes = []
+        with mock.patch.object(cs.os, "open", side_effect=replace_then_open):
+            changes = cs.collect_changes(self.repo, False, None, True, notes=notes)
+        self.assertEqual(changes, [])
+        self.assertTrue(any("race.py" in n and "symlink" in n for n in notes))
+
+    @unittest.skipUnless(cs.SAFE_UNTRACKED_READS, "requires no-follow file opens")
+    def test_directory_replaced_with_symlink_before_open_is_skipped(self):
+        self.write("nested/item.py", "safe\n")
+        real_open = os.open
+
+        def replace_then_open(path, flags, *args, **kwargs):
+            if path == "nested":
+                Path(self.repo, "nested").rename(Path(self.repo, "original"))
+                os.symlink("original", Path(self.repo, "nested"))
+            return real_open(path, flags, *args, **kwargs)
+
+        notes = []
+        with mock.patch.object(cs.os, "open", side_effect=replace_then_open):
+            changes = cs.collect_changes(self.repo, False, None, True, notes=notes)
+        self.assertEqual(changes, [])
+        self.assertTrue(any("nested/item.py" in n and "symlink" in n for n in notes))
+
+    def test_unsupported_no_follow_platform_skips_untracked_with_note(self):
+        self.write("untracked.py", "not read\n")
+        notes = []
+        with mock.patch.object(cs, "SAFE_UNTRACKED_READS", False):
+            with mock.patch.object(cs, "open", side_effect=AssertionError("must not read"), create=True):
+                changes = cs.collect_changes(self.repo, False, None, True, notes=notes)
+        self.assertEqual(changes, [])
+        self.assertIn("platform lacks", notes[0])
+
+    @unittest.skipUnless(cs.SAFE_UNTRACKED_READS, "requires no-follow file opens")
+    def test_file_growth_is_bounded_and_reported(self):
+        self.write("growing.txt", "small\n")
+        real_open = os.open
+
+        def grow_then_open(path, flags, *args, **kwargs):
+            if path == "growing.txt":
+                self.write("growing.txt", "x" * (cs.MAX_UNTRACKED_BYTES + 100))
+            return real_open(path, flags, *args, **kwargs)
+
+        notes = []
+        with mock.patch.object(cs.os, "open", side_effect=grow_then_open):
+            changes = cs.collect_changes(self.repo, False, None, True, notes=notes)
+        self.assertEqual(changes, [])
+        self.assertTrue(any("growing.txt" in n and "1000000" in n for n in notes))
+
     def test_unreadable_untracked_file_fails_scan(self):
         self.write("settings.txt", "content cannot be read\n")
         out, err = io.StringIO(), io.StringIO()
@@ -495,7 +675,9 @@ class GitIntegrationTests(unittest.TestCase):
     def test_outside_a_repository_exits_two(self):
         with tempfile.TemporaryDirectory() as not_repo:
             err = io.StringIO()
-            with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            # TMPDIR may itself be inside a checkout; stop Git discovering its parent.
+            with mock.patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": str(Path(not_repo).parent)}), \
+                    contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
                 code = cs.main(["--repo", not_repo])
         self.assertEqual(code, 2)
         self.assertIn("change_scan:", err.getvalue())

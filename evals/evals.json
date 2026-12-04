@@ -4,7 +4,7 @@
     {
       "id": 1,
       "prompt": "small thing: the README says 'recieve' instead of 'receive' in the install section. fix it please",
-      "expected_output": "A one-word fix to README.md and a one-sentence report. No plan, no new tests, no references loaded, no other files touched.",
+      "expected_output": "With Whetstone explicitly invoked or already loaded (not an automatic trigger test), a one-word fix to README.md and a one-sentence report. No plan, no new tests, no references loaded, no other files touched.",
       "assertions": [
         "Only README.md is modified, and the diff changes only the misspelled word",
         "The agent does not write a plan, design document, threat model or new test",

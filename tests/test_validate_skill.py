@@ -76,6 +76,13 @@ def messages(report, level="error"):
 
 
 class RealSkillTests(unittest.TestCase):
+    def test_installable_folder_has_license_and_no_developer_artifacts(self):
+        skill = REPO_ROOT / "skills" / "whetstone"
+        self.assertEqual((skill / "LICENSE").read_bytes(), (REPO_ROOT / "LICENSE").read_bytes())
+        self.assertIn("CC BY 4.0", (skill / "references/threat-modeling.md").read_text(encoding="utf-8"))
+        forbidden = {"tests", "tools", "evals", ".venv", "__pycache__", ".pytest_cache"}
+        self.assertEqual([p for p in skill.rglob("*") if p.name in forbidden or p.suffix == ".pyc"], [])
+
     def test_repository_skill_and_evals_pass_cleanly(self):
         report = vs.Report()
         name = vs.validate_skill(REPO_ROOT / "skills" / "whetstone", report)
@@ -86,6 +93,51 @@ class RealSkillTests(unittest.TestCase):
 
 
 class FrontmatterTests(unittest.TestCase):
+    def test_validate_skill_wires_optional_repository_parity_check(self):
+        fixture = SkillFixture(self, frontmatter=(
+            f"name: demo-skill\ndescription: {GOOD_DESCRIPTION}\nmetadata:\n  version: 0.3.9\n"))
+        (fixture.root / "skills").mkdir()
+        fixture.dir = fixture.dir.rename(fixture.root / "skills" / "demo-skill")
+        (fixture.root / ".claude-plugin").mkdir()
+        manifest = fixture.root / ".claude-plugin" / "plugin.json"
+        manifest.write_text('{"version": "0.3.4"}', encoding="utf-8")
+        _, report = fixture.validate()
+        self.assertTrue(any("differs from SKILL.md" in i.message for i in report.errors))
+        manifest.write_text('{"version": "0.3.9"}', encoding="utf-8")
+        self.assertEqual(fixture.validate()[1].issues, [])
+
+    def test_active_version_parity_without_parsing_historical_releases(self):
+        fixture = SkillFixture(self, frontmatter=(
+            f"name: demo-skill\ndescription: {GOOD_DESCRIPTION}\nmetadata:\n  version: 0.3.9\n"))
+        plugin_dir = fixture.root / ".claude-plugin"
+        plugin_dir.mkdir()
+        manifest = plugin_dir / "plugin.json"
+        readme = fixture.root / "README.md"
+        fields = vs.parse_frontmatter(vs.split_frontmatter((fixture.dir / "SKILL.md").read_text())[0])
+        for plugin_version, current_version, expected in (
+            ("0.3.9", "0.3.9", []),
+            ("0.3.4", "0.3.9", ["plugin.json"]),
+            ("0.3.9", "0.3.5", ["README.md"]),
+        ):
+            with self.subTest(plugin=plugin_version, current=current_version):
+                manifest.write_text(json.dumps({"version": plugin_version}), encoding="utf-8")
+                readme.write_text(f"Current published version: '{current_version}'.\n".replace("'", chr(96))
+                                  + "Version 0.1.0: historical text.\n", encoding="utf-8")
+                report = vs.Report()
+                vs.check_version_parity(fixture.dir / "SKILL.md", fields, fixture.root, report)
+                self.assertEqual([i.path.name for i in report.errors], expected)
+
+    def test_plugin_version_check_handles_invalid_json_and_missing_metadata(self):
+        fixture = SkillFixture(self)
+        (fixture.root / ".claude-plugin").mkdir()
+        manifest = fixture.root / ".claude-plugin" / "plugin.json"
+        for text, expected in (("{", "cannot check version parity"), ("[]", "metadata.version is required")):
+            with self.subTest(text=text):
+                manifest.write_text(text, encoding="utf-8")
+                report = vs.Report()
+                vs.check_version_parity(fixture.dir / "SKILL.md", {}, fixture.root, report)
+                self.assertTrue(any(expected in i.message for i in report.errors))
+
     def test_minimal_valid_skill(self):
         name, report = SkillFixture(self).validate()
         self.assertEqual(name, "demo-skill")
