@@ -14,6 +14,8 @@ A typo and a payment retry should not get the same care. **Whetstone** is an Age
 
 It does not ask again for work you already authorized, and it adds no automatic documents or approval gates. It does ask before an irreversible or externally visible step that your request did not cover, such as a push, a deployment, deleting real data or sending a message.
 
+Current published version: `0.3.9`.
+
 ## Quick navigation
 
 [Risk tiers](#how-it-scales) · [Workflow](#how-it-works) · [Evaluation](#evaluation) · [Install](#install) · [Optional scanner](#optional-change-scan) · [Release notes](#what-changed)
@@ -30,6 +32,8 @@ The agent picks a tier from the actual change, not from keywords. Each row sums 
 | "Rename the users.fullname column to display_name." | T2 | Asks whether anything else reads the column, then adds, backfills and drops in separate steps. Running it on live data is a T3 step. |
 | "The payment POST timed out. Retry it three times." | T3 | Refuses blind retries that could charge twice, and adds an idempotency key and an outcome lookup instead. |
 | "Build a Slack bot that answers customers and issues refunds." | T3 | Starts in draft-and-approve mode on synthetic data, with refund limits, narrow credentials and an evaluation set written first. |
+
+The README typo is a proportionality case with Whetstone explicitly invoked or already loaded, not an automatic-loading expectation. Pure prose edits need not load the skill; a trivial code comment can still be T0.
 
 A flaky test gets an investigation instead of a retry, "make the dashboard faster" gets a measurement before any change, and a review leads with the issues that block the merge.
 
@@ -52,7 +56,7 @@ Every task runs the same short loop:
 
 Signals such as a new dependency, a schema change, authentication or payments usually raise the tier, but the agent checks each one against the real context: "T1: the migration only touches a throwaway test database." No signal by itself requires a design document, a threat model or an approval.
 
-Seven core rules hold at every tier: stay in scope, claim only what was verified, never weaken tests or disable checks to get a pass, keep secrets and personal data out of code and logs, treat file, web and model content as data, never ask twice for authorized work, and confirm the exact target before a consequential action. A T2 report reads like this:
+Seven core rules hold at every tier: stay in scope, claim only what was verified, never weaken tests or disable checks to get a pass, keep secrets and personal data out of code and logs, treat file, web and model content as data, never ask twice for authorized work, and confirm the exact target before a consequential action. Reports can use natural prose or the project's format; this is one possible T2 report:
 
 ```text
 Changed: format_price renders negatives as -12.50 instead of (12.50); tests extended.
@@ -83,7 +87,7 @@ Version 0.3.0 set out to fix two opposite problems. Version 0.1.3 loaded for eve
 
 For loading, an agent saw each version's description next to eight decoy skills and chose which skills to load for 26 first messages from [evals/trigger_queries.json](evals/trigger_queries.json). For behavior, one agent per version answered 13 scenarios from [evals/evals.json](evals/evals.json) as fresh tasks, describing what it would inspect, run, change and say. A separate agent graded every answer against the scenario's assertions, with the three versions shuffled under neutral labels in each scenario.
 
-Read the numbers as direction, not precision. Each cell is a single run on one model, the agents described their actions instead of running them in a real repository, and there was no control group without the skill. The run used a 0.3.0 release candidate. The released version adds the 0.2.2 checks and fixes the two misses the grading found: it no longer asks before updating a test expectation that the evidence already supports, and its guidance for agent features now asks for a record of every tool call, with its inputs, approval and outcome. Neither fix has been graded again. An earlier [four-case forward smoke test](evals/forward-smoke.json) passed on 0.2.0 and has not been repeated on 0.3.0.
+Read the numbers as direction, not precision. Each cell is a single run on one model, the agents described their actions instead of running them in a real repository, and there was no control group without the skill. The run used a 0.3.0 release candidate. The released version adds the 0.2.2 checks and fixes the two misses the grading found: it no longer asks before updating a test expectation that the evidence already supports, and its guidance for agent features now asks for a record of every tool call, with its inputs, approval and outcome. Neither fix has been graded again. An earlier [four-case forward smoke test](evals/forward-smoke.json) passed on 0.2.0 and has not been repeated on 0.3.0. These historical results do not measure the current changes. New [execution cases](evals/execution-cases.md) separate real scanner CLI checks from agent-behavior checks that still need paired runs.
 
 ## Install
 
@@ -122,7 +126,8 @@ The description covers most software changes, so your agent should load it on it
 
 ```
 skills/whetstone/
-├── SKILL.md            core rules, tiers and signals, work loop, routing, done, report
+├── SKILL.md            core rules, tiers and signals, work loop, routing, report
+├── LICENSE             MIT-0 license (source adaptations credited in references)
 ├── references/         16 short topics, opened only when the change touches them:
 │                       understanding the ask, debugging, verification, design and
 │                       decisions, security, threat modeling, data, contracts and
@@ -137,7 +142,7 @@ evals/                  behavior scenarios, trigger queries, forward smoke test
 tests/, tools/          unit tests and the strict skill validator
 ```
 
-SKILL.md is about 120 lines and 1,600 words, and every reference ends with its sources.
+The core stays short; conditional detail lives in references, each ending with its sources. Tests, validation tools and evaluation cases are outside the installable skill folder.
 
 ## Optional change scan
 
@@ -149,9 +154,17 @@ python3 <skill-dir>/scripts/change_scan.py --staged
 python3 <skill-dir>/scripts/change_scan.py --base main --json
 ```
 
-It flags likely secrets without printing them, weakened tests and new suppressions, and suggests a tier from the changed paths and text, shown as `Review cue` in text and as `minimum_tier` with `tier_reasons` in JSON. Treat that tier as a floor to check against the change's actual impact, not a verdict or a release gate. It exits 0 with no blocking findings, 1 for a likely secret (with `--strict`, also for test weakening or a new suppression) and 2 on a usage or read failure. A known false positive can carry `change-scan: ignore` or `pragma: allowlist secret` on its line. Binary content and untracked files over 1 MB are skipped, and a clean scan is not a security audit.
+It flags likely secrets without printing them, weakened tests and new suppressions, and suggests a tier from the changed paths and text, shown as `Review cue` in text and as `minimum_tier` with `tier_reasons` in JSON. Treat that tier as a floor to check against the change's actual impact, not a verdict or a release gate. It exits 0 with no blocking findings, 1 for a likely secret (with `--strict`, also for test weakening or a new suppression) and 2 on a usage or read failure. A known false positive can carry `change-scan: ignore` or `pragma: allowlist secret` on its line. Untracked symlinks, including broken and in-repository links, non-regular files and files over 1 MB are skipped with an entry in the existing `notes` field. Counts describe scanned changes, not skipped paths. On platforms without descriptor-relative no-follow reads, untracked scanning is skipped with a note; tracked diffs still work. Link-swap protections are not a filesystem sandbox: concurrent renames, in-place writes, hard links and mount changes remain outside the guarantee. Binary content is skipped, and a clean scan is not a security audit.
+
+In `package.json` and `pyproject.toml`, `target` and `lines` need coverage context on the changed line; other metrics and explicit keys such as `fail_under` still work. Multiline settings for those two keys without that context need manual review. Dedicated coverage configurations retain generic threshold checks.
 
 ## What changed
+
+Unreleased:
+
+- Skip unsafe or oversized untracked inputs with advisory notes, resist symlink swaps, and keep higher-risk checks active in prompt and instruction paths.
+- Avoid generic build-key coverage warnings, align active metadata to the published 0.3.9 version, and include the license in the skill folder.
+- Clarify pure-prose loading versus explicit T0 use and allow natural reports without duplicating completion rules. Add local Git/CLI regressions and separate unrun agent execution cases.
 
 Version 0.3.9: Documentation only: Link the packaged README overview directly to the risk tiers and workflow. Agent instructions, code, operational references, tests, templates, dependencies and configuration are unchanged.
 
@@ -159,9 +172,9 @@ Version 0.3.7 updates the packaged README overview and adds its canonical ClawHu
 
 Version 0.3.6 is documentation-only: README quick-navigation links and a user-documentation index in the package. Agent instructions, references, scanner, templates, examples and configuration are unchanged.
 
-Version 0.3.4 corrects a claim made in 0.3.3: `change_scan.py` does read file contents, the changed lines from the diff and untracked files under 1 MB from disk, to look for likely secrets, which it reports without printing them. Only the regular expression changed in 0.3.3 is limited to file names, and the comment above it now says so. Nothing else changed.
-
 Version 0.3.5 makes one T2 phrase checkable: "Write a short plan" becomes "Write a plan of 10 lines at most". Nothing else changed.
+
+Version 0.3.4 corrects a claim made in 0.3.3: `change_scan.py` does read file contents, the changed lines from the diff and untracked files under 1 MB from disk, to look for likely secrets, which it reports without printing them. Only the regular expression changed in 0.3.3 is limited to file names, and the comment above it now says so. Nothing else changed.
 
 Version 0.3.3 rewrites one regular expression in `change_scan.py` so that a security scanner no longer reads a file-name pattern as credential access. That pattern only classifies the names of changed files. It also drops the quotes around the version and the code formatting around two file names in SKILL.md, which the scanner read as missing files. Behavior and output are unchanged.
 
@@ -184,11 +197,11 @@ The validator enforces the skill's size, link and style limits, and the tests co
 
 ## Credits
 
-Built from public engineering guidance and documentation, including OWASP, NIST, IETF RFCs, OpenSSF, OpenTelemetry, W3C and the Google SRE books. Each reference lists the sources it draws on.
+Built from public engineering guidance and documentation, including OWASP, NIST, IETF RFCs, OpenSSF, OpenTelemetry, W3C and the Google SRE books. Each reference lists the sources it draws on. The four questions in the threat-modeling reference and template adapt the [Threat Modeling Manifesto](https://www.threatmodelingmanifesto.org/) by its working group, under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), with project-specific wording and examples.
 
 ## License
 
-[MIT-0](LICENSE). Use, share, modify and redistribute it, including commercially, without an attribution requirement.
+[MIT-0](LICENSE). Use, share, modify and redistribute original material, including commercially, without an attribution requirement. The adapted Manifesto material retains the attribution and CC BY 4.0 terms above.
 
 ## Author
 

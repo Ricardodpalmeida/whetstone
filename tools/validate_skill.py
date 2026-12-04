@@ -502,6 +502,34 @@ def check_text_rules(path: Path, report: Report) -> bool:
 
 # --------------------------------------------------------------------------- skill
 
+def check_version_parity(skill_md: Path, fields: Dict[str, FieldValue], repo: Path, report: Report) -> None:
+    """Check active entry points when a repository carries a plugin manifest.
+
+    Historical release notes are deliberately not parsed as current metadata.
+    """
+    manifest = repo / ".claude-plugin" / "plugin.json"
+    if not manifest.is_file():
+        return
+    try:
+        plugin = json.loads(manifest.read_text(encoding="utf-8"))
+        readme = repo / "README.md"
+        overview = readme.read_text(encoding="utf-8") if readme.is_file() else ""
+    except (OSError, ValueError) as exc:
+        report.error(manifest, None, f"cannot check version parity: {exc}")
+        return
+    metadata = fields.get("metadata")
+    version = metadata.value.get("version") if metadata and isinstance(metadata.value, dict) else None
+    version = version.value if version else None
+    plugin_version = plugin.get("version") if isinstance(plugin, dict) else None
+    if not isinstance(version, str) or not version:
+        report.error(skill_md, None, "metadata.version is required for plugin version parity")
+    elif plugin_version != version:
+        report.error(manifest, None, f"version {plugin_version!r} differs from SKILL.md metadata.version {version!r}")
+    current = re.search(r"^Current published version: \x60([^\x60]+)\x60\.$", overview, re.MULTILINE)
+    if current and current.group(1) != version:
+        report.error(readme, None, f"current published version {current.group(1)!r} differs from SKILL.md metadata.version {version!r}")
+
+
 def validate_skill(skill_dir: Path, report: Report) -> Optional[str]:
     skill_dir = skill_dir.resolve()
     if not skill_dir.is_dir():
@@ -526,6 +554,8 @@ def validate_skill(skill_dir: Path, report: Report) -> Optional[str]:
         fm_lines, body, _ = split_frontmatter(text)
         fields = parse_frontmatter(fm_lines)
         name = check_frontmatter(skill_dir, skill_md, fields, report)
+        if skill_dir.parent.name == "skills":
+            check_version_parity(skill_md, fields, skill_dir.parent.parent, report)
     except FrontmatterError as exc:
         report.error(skill_md, exc.line, f"frontmatter: {exc} (Claude Code loads a skill with invalid YAML but drops every field)")
 

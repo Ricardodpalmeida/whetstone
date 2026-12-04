@@ -24,10 +24,12 @@ Exit status:
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import math
 import os
 import re
+import stat
 import subprocess
 import sys
 from dataclasses import dataclass, field
@@ -35,6 +37,11 @@ from typing import Iterable, List, Optional, Tuple
 
 # Bound memory use when reading untracked files; larger files need separate review.
 MAX_UNTRACKED_BYTES = 1_000_000
+SAFE_UNTRACKED_READS = (
+    hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_DIRECTORY") and hasattr(os, "O_NONBLOCK")
+    and os.open in os.supports_dir_fd and os.stat in os.supports_dir_fd
+    and os.stat in os.supports_follow_symlinks
+)
 
 # Shannon entropy (bits per character) below which a value caught by a heuristic
 # rule is treated as a word or placeholder rather than a credential. A value needs
@@ -190,7 +197,8 @@ def _git(repo: str, *args: str) -> str:
 DIFF_FLAGS = ("--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "-M", "--unified=0")
 
 
-def collect_changes(repo: str, staged: bool, base: Optional[str], untracked: bool) -> List[FileChange]:
+def collect_changes(repo: str, staged: bool, base: Optional[str], untracked: bool,
+                    notes: Optional[List[str]] = None) -> List[FileChange]:
     top = _git(repo, "rev-parse", "--show-toplevel").strip()
     has_head = True
     try:
@@ -211,26 +219,82 @@ def collect_changes(repo: str, staged: bool, base: Optional[str], untracked: boo
 
     changes = parse_unified_diff(text)
     if untracked:
-        changes.extend(_untracked_files(top))
+        changes.extend(_untracked_files(top, notes))
     return changes
 
 
-def _untracked_files(top: str) -> Iterable[FileChange]:
-    listing = _git(top, "ls-files", "--others", "--exclude-standard", "-z")
-    for rel in filter(None, listing.split("\0")):
-        full = os.path.join(top, rel)
+def _read_untracked(root_fd: int, rel: str, notes: List[str]) -> Optional[bytes]:
+    """Walk relative to open directories, never following a symlink component.
+
+    This closes link-swap races, not arbitrary concurrent repository mutation:
+    open directories can still be renamed, and regular files can change in place.
+    """
+    parts = rel.split("/")
+    if os.path.isabs(rel) or any(p in ("", ".", "..") for p in parts):
+        notes.append(f"Skipped untracked {rel}: unsafe relative path.")
+        return None
+    parent = os.dup(root_fd)
+    try:
+        for component in parts[:-1]:
+            child = os.open(component, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+            os.close(parent)
+            parent = child
+        info = os.stat(parts[-1], dir_fd=parent, follow_symlinks=False)
+        if stat.S_ISLNK(info.st_mode):
+            notes.append(f"Skipped untracked {rel}: symlink (possibly broken); target not read.")
+            return None
+        if not stat.S_ISREG(info.st_mode):
+            notes.append(f"Skipped untracked {rel}: not a regular file.")
+            return None
+        if info.st_size > MAX_UNTRACKED_BYTES:
+            notes.append(f"Skipped untracked {rel}: exceeds {MAX_UNTRACKED_BYTES} bytes.")
+            return None
+        # NONBLOCK prevents a swapped-in FIFO from hanging before fstat can reject it.
+        fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
         try:
-            if os.path.getsize(full) > MAX_UNTRACKED_BYTES:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                notes.append(f"Skipped untracked {rel}: changed to a non-regular file.")
+                return None
+            with open(fd, "rb", closefd=False) as handle:
+                data = handle.read(MAX_UNTRACKED_BYTES + 1)
+        finally:
+            os.close(fd)
+        if len(data) > MAX_UNTRACKED_BYTES:
+            notes.append(f"Skipped untracked {rel}: exceeds {MAX_UNTRACKED_BYTES} bytes.")
+            return None
+        return data
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+            notes.append(f"Skipped untracked {rel}: symlink or changed non-directory path component; target not read.")
+            return None
+        raise GitError(f"cannot read untracked file {rel}: {exc}") from exc
+    finally:
+        os.close(parent)
+
+
+def _untracked_files(top: str, notes: Optional[List[str]] = None) -> Iterable[FileChange]:
+    notes = notes if notes is not None else []
+    listing = _git(top, "ls-files", "--others", "--exclude-standard", "-z")
+    if not listing:
+        return
+    # Fail closed on platforms without descriptor-relative no-follow opens.
+    # Tracked diff scanning still works there; do not silently fall back to open(path).
+    if not SAFE_UNTRACKED_READS:
+        notes.append("Skipped untracked files: platform lacks safe descriptor-relative no-follow reads.")
+        return
+    root_fd = os.open(top, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for rel in filter(None, listing.split("\0")):
+            data = _read_untracked(root_fd, rel, notes)
+            if data is None:
                 continue
-            with open(full, "rb") as handle:
-                data = handle.read()
-        except OSError as exc:
-            raise GitError(f"cannot read untracked file {rel}: {exc}") from exc
-        if b"\0" in data[:8192]:
-            yield FileChange(path=rel, status="binary")
-            continue
-        lines = data.decode("utf-8", errors="replace").splitlines()
-        yield FileChange(path=rel, status="added", added=[(i + 1, line) for i, line in enumerate(lines)])
+            if b"\0" in data[:8192]:
+                yield FileChange(path=rel, status="binary")
+                continue
+            lines = data.decode("utf-8", errors="replace").splitlines()
+            yield FileChange(path=rel, status="added", added=[(i + 1, line) for i, line in enumerate(lines)])
+    finally:
+        os.close(root_fd)
 
 
 # --------------------------------------------------------------------------- classification
@@ -404,10 +468,10 @@ def suggest_tier(changes: List[FileChange]) -> Tuple[int, List[dict], List[str]]
         added_text = [text for _, text in change.added]
         changed_text = added_text + [text for _, text in change.removed]
 
-        if not test and (tokens & PROMPT_TOKENS or base in AGENT_INSTRUCTION_FILES):
+        prompt = not test and (tokens & PROMPT_TOKENS or base in AGENT_INSTRUCTION_FILES)
+        if prompt:
             add(2, "language model prompt or agent instructions", path)
-            continue
-        if is_doc_path(path):
+        if is_doc_path(path) and not prompt:
             add(0, "documentation only", path)
             continue
         add(1, "code or configuration change", path)
@@ -439,7 +503,7 @@ def suggest_tier(changes: List[FileChange]) -> Tuple[int, List[dict], List[str]]
         if CONTRACT_RE.search(lower):
             add(2, "public contract file", path)
 
-        if not test and lower.endswith(CODE_EXTENSIONS):
+        if not test and (prompt or lower.endswith(CODE_EXTENSIONS)):
             if any(AUTH_CODE_RE.search(t) for t in changed_text):
                 add(3, "authentication, cryptography or security-sensitive code", path)
             if any(LLM_RE.search(t) for t in added_text):
@@ -498,6 +562,20 @@ COVERAGE_RE = re.compile(
     r"(fail_under|fail-under|cov-fail-under|branches|functions|lines|statements|target|minimum_coverage)"
     r"[\"']?\s*[:=]?\s*[\"']?(\d+(?:\.\d+)?)"
 )
+# Multipurpose manifests use generic words such as target and lines for builds
+# and formatting too. Require context for those evidenced collisions, leaving
+# other metrics and dedicated coverage configs unchanged.
+MULTIPURPOSE_CONFIGS = {"package.json", "pyproject.toml"}
+AMBIGUOUS_COVERAGE_KEYS = {"target", "lines"}
+
+
+def _coverage_values(lines: List[Tuple[int, str]], base: str) -> dict:
+    return {
+        m.group(1): float(m.group(2))
+        for _, text in lines for m in COVERAGE_RE.finditer(text)
+        if base not in MULTIPURPOSE_CONFIGS or m.group(1) not in AMBIGUOUS_COVERAGE_KEYS
+        or re.search(r"coverage|\bcov\b", text, re.IGNORECASE)
+    }
 
 
 def find_weakening(changes: List[FileChange]) -> Tuple[List[Finding], List[Finding]]:
@@ -538,8 +616,8 @@ def find_weakening(changes: List[FileChange]) -> Tuple[List[Finding], List[Findi
             if match:
                 suppressions.append(Finding("suppression added", path, line, match.group(0).strip()))
         if base in COVERAGE_FILES or "coverage" in _tokens(path):
-            old = {m.group(1): float(m.group(2)) for _, t in change.removed for m in COVERAGE_RE.finditer(t)}
-            new = {m.group(1): float(m.group(2)) for _, t in change.added for m in COVERAGE_RE.finditer(t)}
+            old = _coverage_values(change.removed, base)
+            new = _coverage_values(change.added, base)
             for key in sorted(set(old) & set(new)):
                 if new[key] < old[key]:
                     weakening.append(Finding(
@@ -664,8 +742,8 @@ def find_secrets(changes: List[FileChange]) -> List[Finding]:
 
 # --------------------------------------------------------------------------- reporting
 
-def build_report(changes: List[FileChange], strict: bool) -> dict:
-    tier, reasons, notes = suggest_tier(changes)
+def build_report(changes: List[FileChange], strict: bool, notes: Optional[List[str]] = None) -> dict:
+    tier, reasons, tier_notes = suggest_tier(changes)
     weakening, suppressions = find_weakening(changes)
     secrets = find_secrets(changes)
     exit_code = 1 if secrets or (strict and (weakening or suppressions)) else 0
@@ -675,7 +753,7 @@ def build_report(changes: List[FileChange], strict: bool) -> dict:
         "lines_removed": sum(len(c.removed) for c in changes),
         "minimum_tier": TIER_NAMES[tier],  # A suggested floor to check against actual impact.
         "tier_reasons": reasons,
-        "notes": notes,
+        "notes": tier_notes + (notes or []),
         "test_weakening": [f.as_dict() for f in weakening],
         "suppressions": [f.as_dict() for f in suppressions],
         "secrets": [f.as_dict() for f in secrets],
@@ -732,6 +810,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--json", action="store_true", help="print JSON instead of text")
     args = parser.parse_args(argv)
 
+    notes: List[str] = []
     try:
         if args.diff_file:
             if args.diff_file == "-":
@@ -741,12 +820,12 @@ def main(argv: Optional[List[str]] = None) -> int:
                     text = handle.read()
             changes = parse_unified_diff(text)
         else:
-            changes = collect_changes(args.repo, args.staged, args.base, not args.no_untracked)
+            changes = collect_changes(args.repo, args.staged, args.base, not args.no_untracked, notes)
     except (GitError, OSError) as exc:
         print(f"change_scan: {exc}", file=sys.stderr)
         return 2
 
-    report = build_report(changes, args.strict)
+    report = build_report(changes, args.strict, notes)
     print(json.dumps(report, indent=2) if args.json else format_text(report))
     return report["exit_code"]
 
