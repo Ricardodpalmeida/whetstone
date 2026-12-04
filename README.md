@@ -14,7 +14,7 @@ A typo and a payment retry should not get the same care. **Whetstone** is an Age
 
 It does not ask again for work you already authorized, and it adds no automatic documents or approval gates. It does ask before an irreversible or externally visible step that your request did not cover, such as a push, a deployment, deleting real data or sending a message.
 
-Current published version: `0.3.9`.
+Current published version: `0.4.0`.
 
 ## Quick navigation
 
@@ -160,10 +160,10 @@ In `package.json` and `pyproject.toml`, `target` and `lines` need coverage conte
 
 ## What changed
 
-Unreleased:
+Version 0.4.0 (2026-12-04):
 
 - Skip unsafe or oversized untracked inputs with advisory notes, resist symlink swaps, and keep higher-risk checks active in prompt and instruction paths.
-- Avoid generic build-key coverage warnings, align active metadata to the published 0.3.9 version, and include the license in the skill folder.
+- Avoid generic build-key coverage warnings, keep active release metadata aligned, and include the license in the skill folder.
 - Clarify pure-prose loading versus explicit T0 use and allow natural reports without duplicating completion rules. Add local Git/CLI regressions and separate unrun agent execution cases.
 
 Version 0.3.9: Documentation only: Link the packaged README overview directly to the risk tiers and workflow. Agent instructions, code, operational references, tests, templates, dependencies and configuration are unchanged.
